@@ -258,6 +258,50 @@ fn pencil_alt_closes_a_stroke_straight_back_to_its_start() {
     assert_eq!((last.h_out, first.h_in), (last.p, first.p), "a straight closing segment");
 }
 
+/// A Pencil stroke drawn round and released within Close Paths When Ends Are Within of its start
+/// closes with a curve: its start has a handle on both sides, in line, so there is no kink where
+/// the end comes back round; the same stroke closed from farther away (as with Alt) keeps its
+/// straight segment back. A stroke that turns sharply where it closes keeps a corner there.
+#[test]
+fn pencil_closing_near_its_start_closes_with_a_curve() {
+    let mut s = session();
+    let ring = |r: f64, gap_deg: f64| -> Vec<[f64; 2]> {
+        let end = 360.0 - gap_deg;
+        (0..=90).map(|i| (f64::from(i) * end / 90.0).to_radians()).map(|a| [300.0 + r * a.cos(), 300.0 - r * a.sin()]).collect()
+    };
+    // About 10 pt short of the start, within 15 pt; then the same closed from away from it.
+    let pts = ring(120.0, 5.0);
+    let near = |within: f64, s: &mut Session| {
+        let p = json!({"points": pts, "fidelity": 1.5, "closed": true, "closeWithin": within, "keepSelected": false});
+        let id = NodeId(s.execute("path.freehand", &p).unwrap()["id"].as_u64().unwrap());
+        path(s, id).subpaths[0].clone()
+    };
+    let curved = near(15.0, &mut s);
+    assert!(curved.closed);
+    let a = curved.anchors[0];
+    assert!(a.h_in != a.p && a.h_out != a.p, "handles on both sides of the start: {a:?}");
+    let (back, on) = (a.p - a.h_in, a.h_out - a.p);
+    assert!(back.dot(on) / (back.hypot() * on.hypot()) > 0.9, "the start is smooth: {a:?}");
+    let straight = near(5.0, &mut s);
+    let (first, last) = (straight.anchors[0], straight.anchors[straight.anchors.len() - 1]);
+    assert_eq!((last.h_out, first.h_in), (last.p, first.p), "farther away: a straight segment back");
+
+    // A teardrop drawn from its tip round and back to about 5 pt short of it: both sides of the tip
+    // leave it the same way, so the stroke turns right round there, and the tip stays a corner.
+    let drop: Vec<[f64; 2]> = (0..=120)
+        .map(|i| f64::from(i) * (std::f64::consts::TAU - 0.25) / 120.0)
+        .map(|t| [300.0 - 150.0 * (1.0 - t.cos()), 300.0 - 150.0 * t.sin() * (t / 2.0).sin().powi(2)])
+        .collect();
+    let p = json!({"points": drop, "fidelity": 1.5, "closed": true, "closeWithin": 15.0, "keepSelected": false});
+    let id = NodeId(s.execute("path.freehand", &p).unwrap()["id"].as_u64().unwrap());
+    let sp = path(&s, id).subpaths[0].clone();
+    let tip = sp.anchors.iter().find(|a| a.p.distance(Point::new(300.0, 300.0)) < 3.0).copied();
+    let tip = tip.unwrap_or_else(|| panic!("an anchor at the tip: {:?}", sp.anchors));
+    let (back, on) = (tip.p - tip.h_in, tip.h_out - tip.p);
+    let smooth = back.hypot() > 1e-9 && on.hypot() > 1e-9 && back.dot(on) / (back.hypot() * on.hypot()) > 0.9;
+    assert!(!smooth, "the tip stays a corner: {tip:?}");
+}
+
 /// #3799: with Shift held, a wavy Pencil drag draws one straight segment at 45° steps from the
 /// Constrain Angle (here 30°: a drag at about 60° comes out at 75°).
 #[test]

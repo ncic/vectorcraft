@@ -1573,6 +1573,9 @@ impl GestureTool {
             "fill": self.fill,
             "keepSelected": self.keep_selected,
         });
+        if self.close_within > 0.0 {
+            v["closeWithin"] = json!(cx.tol(self.close_within));
+        }
         if let Some((id, start)) = self.extend {
             v["extend"] = json!({"id": id.0, "end": if start { "start" } else { "end" }});
         } else if let Some((id, within)) = self.redraw {

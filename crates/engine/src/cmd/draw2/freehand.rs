@@ -10,11 +10,24 @@ use super::{
 
 // ---------- Pencil / Paintbrush ----------
 
+/// How a freehand stroke ends: open, or closed by a straight segment from its end back to its start,
+/// or closed by a curve that runs on from both ends as every other point of the stroke does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Close {
+    Open,
+    Straight,
+    Curved,
+}
+
 /// Fit a freehand polyline: drop jitter, build a spline through the samples (sharp turns stay
-/// corners) and simplify it to `tol`. A closed stroke is fitted as the open one is and closed by a
-/// straight segment from its end back to its start: fitting round the gap would curve that segment
-/// on from both ends, past them and back.
-fn fit_freehand(pts: &[Point], tol: f64, closed: bool) -> SubPath {
+/// corners) and simplify it to `tol`. A stroke closed [`Close::Straight`] is fitted as the open one
+/// is and closed by a straight segment from its end back to its start: fitting round a wide gap
+/// would curve that segment on from both ends, past them and back. One closed [`Close::Curved`]
+/// (its end near its start) is fitted as a loop, the gap one more stretch of it: its end and its
+/// start are points of the spline like the others, with handles on both sides, or corners where the
+/// stroke turns sharply there; an end within the jitter distance of the start ends on it.
+fn fit_freehand(pts: &[Point], tol: f64, close: Close) -> SubPath {
+    let closed = close != Close::Open;
     let min = (tol * 0.3).max(vectorcraft_tools::draw2::MIN_FIT_TOLERANCE * 0.3);
     let (Some(&p0), Some(&pn)) = (pts.first(), pts.last()) else { return SubPath::new(vec![], closed) };
     let mut kept: Vec<Point> = vec![p0];
@@ -31,10 +44,18 @@ fn fit_freehand(pts: &[Point], tol: f64, closed: bool) -> SubPath {
     } else if pts.len() > 1 {
         kept.push(pn);
     }
+    let curved = close == Close::Curved;
+    if curved && kept.len() > 3 && kept.last().is_some_and(|k| k.distance(p0) < min) {
+        kept.pop();
+    }
     let n = kept.len();
     let marked: Vec<(Point, bool)> = (0..n)
         .map(|i| {
-            let corner = if i == 0 || i + 1 == n {
+            // A loop's end and start have neighbours across the gap; an open stroke's ends have one.
+            let corner = if curved && n > 2 {
+                let (a, b) = (kept[i] - kept[(i + n - 1) % n], kept[(i + 1) % n] - kept[i]);
+                a.dot(b) / (a.hypot() * b.hypot()).max(1e-12) < -0.2 // turn > ~100°
+            } else if i == 0 || i + 1 == n {
                 false
             } else {
                 let (a, b) = (kept[i] - kept[i - 1], kept[i + 1] - kept[i]);
@@ -43,7 +64,7 @@ fn fit_freehand(pts: &[Point], tol: f64, closed: bool) -> SubPath {
             (kept[i], corner)
         })
         .collect();
-    let sp = vectorcraft_tools::draw2::catmull_rom(&marked, false);
+    let sp = vectorcraft_tools::draw2::catmull_rom(&marked, curved && n > 2);
     if sp.anchors.len() < 3 {
         // Two anchors closed would run back over the line itself.
         return SubPath::of(sp.anchors, closed && n > 2);
@@ -53,7 +74,7 @@ fn fit_freehand(pts: &[Point], tol: f64, closed: bool) -> SubPath {
         &SimplifyOptions { tolerance: tol, corner_angle_deg: 60.0, straight_lines: false, ..Default::default() },
     );
     let mut anchors = fitted.subpaths.into_iter().next().filter(|s| s.anchors.len() >= 2).unwrap_or(sp).anchors;
-    if closed {
+    if close == Close::Straight {
         // No handle on either side of the closing segment.
         if let Some(l) = anchors.last_mut() {
             l.h_out = l.p;
@@ -67,10 +88,10 @@ fn fit_freehand(pts: &[Point], tol: f64, closed: bool) -> SubPath {
 
 /// The path of a freehand stroke: fitted at `tol` ([`fit_freehand`]), or with no `tol` the points
 /// joined by straight segments (`path.freehand` with `fit: false`).
-fn stroke_subpath(pts: &[Point], tol: Option<f64>, closed: bool) -> SubPath {
+fn stroke_subpath(pts: &[Point], tol: Option<f64>, close: Close) -> SubPath {
     match tol {
-        Some(tol) => fit_freehand(pts, tol, closed),
-        None => SubPath::new(pts.iter().map(|&p| Anchor::corner(p)).collect(), closed),
+        Some(tol) => fit_freehand(pts, tol, close),
+        None => SubPath::new(pts.iter().map(|&p| Anchor::corner(p)).collect(), close != Close::Open),
     }
 }
 
@@ -123,7 +144,7 @@ fn heading(pts: &[Point], reach: f64) -> Option<kurbo::Vec2> {
 fn fit_from(a: Point, pts: &[Point], tol: Option<f64>, reach: f64) -> Vec<Anchor> {
     let mut stroke = pts.to_vec();
     bend_ends(&mut stroke, Some(a), None, reach);
-    stroke_subpath(&stroke, tol, false).anchors.into_vec()
+    stroke_subpath(&stroke, tol, Close::Open).anchors.into_vec()
 }
 
 /// Bend the ends of `stroke` onto `a` (its start) and `b` (its end): each end moves all the way
@@ -272,7 +293,7 @@ fn redraw_loop(mut sp: SubPath, k: usize, pts: &[Point], tol: Option<f64>, withi
     let at = *sp.anchors.get(k)?;
     let mut stroke = pts.to_vec();
     bend_ends(&mut stroke, Some(at.p), Some(at.p), within);
-    let fit = stroke_subpath(&stroke, tol, false).anchors.into_vec();
+    let fit = stroke_subpath(&stroke, tol, Close::Open).anchors.into_vec();
     let (Some(f0), Some(fl)) = (fit.first().copied(), fit.last().copied()) else { return None };
     if fit.len() < 3 {
         return None;
@@ -410,7 +431,7 @@ fn redraw_across_gap(sp: &SubPath, from: usize, to: usize, pts: &[Point], tol: O
         stroke.reverse();
     }
     bend_ends(&mut stroke, Some(a_hi.p), Some(a_lo.p), within);
-    let fit = stroke_subpath(&stroke, tol, false).anchors.into_vec();
+    let fit = stroke_subpath(&stroke, tol, Close::Open).anchors.into_vec();
     let (Some(f0), Some(fl)) = (fit.first().copied(), fit.last().copied()) else { return None };
     let mut anchors = sp.anchors.get_range(lo..=hi)?;
     if let Some(a) = anchors.first_mut() {
@@ -481,7 +502,7 @@ fn redraw_section(pd: &PathData, pts: &[Point], tol: Option<f64>, within: f64) -
     }
     let (Some(s1), Some(e1)) = (sp.anchors.get(start), sp.anchors.get(end)) else { return None };
     bend_ends(&mut stroke, Some(s1.p), Some(e1.p), within);
-    let fit = stroke_subpath(&stroke, tol, false).anchors.into_vec();
+    let fit = stroke_subpath(&stroke, tol, Close::Open).anchors.into_vec();
     let (Some(f0), Some(f1)) = (fit.first().copied(), fit.last().copied()) else { return None };
     let inner = fit.get(1..fit.len().saturating_sub(1)).unwrap_or_default();
     let (before, after): (Vec<Anchor>, Vec<Anchor>) = if sp.closed {
@@ -552,6 +573,7 @@ pub(crate) fn freehand_brushed(s: &mut Session, p: &Value, brush_name: Option<&s
     // The tolerance the stroke is fitted at; with `fit: false` it is not fitted.
     let fit_tol = switch_or(p, "fit", true, C)?.then_some(tol);
     let closed = switch_or(p, "closed", false, C)?;
+    let close_within = ranged(p, "closeWithin", 0.0, (0.0, f64::MAX), C)?;
     let brush = match p.get("style").filter(|v| !v.is_null()).map(Value::as_str) {
         None | Some(Some("pencil")) => false,
         Some(Some("brush")) => true,
@@ -655,7 +677,7 @@ pub(crate) fn freehand_brushed(s: &mut Session, p: &Value, brush_name: Option<&s
         {
             *l = y0.p;
         }
-        let fit = stroke_subpath(&pts, fit_tol, false);
+        let fit = stroke_subpath(&pts, fit_tol, Close::Open);
         let mut add = fit.anchors;
         if let (Some(last), Some(a0)) = (sp.anchors.last_mut(), add.first()) {
             last.h_out = a0.h_out;
@@ -796,7 +818,14 @@ pub(crate) fn freehand_brushed(s: &mut Session, p: &Value, brush_name: Option<&s
     if pts.len() < 2 {
         return Err(bad(C, "need at least two points"));
     }
-    let sp = stroke_subpath(&pts, fit_tol, closed);
+    // A closed stroke whose end is within `closeWithin` of its start closes with a curve; farther
+    // (closed with Alt), with a straight segment back.
+    let close = match (closed, pts.first().zip(pts.last())) {
+        (false, _) | (_, None) => Close::Open,
+        (true, Some((a, b))) if close_within > 0.0 && a.distance(*b) <= close_within => Close::Curved,
+        (true, _) => Close::Straight,
+    };
+    let sp = stroke_subpath(&pts, fit_tol, close);
     let fill = if filled { s.paint.fill.clone() } else { Paint::None };
     // A pencil path with a fill keeps a stroke of None (#1679); only one that would show nothing
     // gets black. A brush is its stroke.
@@ -903,7 +932,7 @@ pub(super) fn blob(s: &mut Session, p: &Value) -> Result<Value> {
     let reach = pressure.as_ref().map_or(size, |(_, v)| size + v);
     let spine = |tol: Option<f64>| {
         let path = match tol {
-            Some(tol) => PathData::single(fit_freehand(&pts, tol, false)),
+            Some(tol) => PathData::single(fit_freehand(&pts, tol, Close::Open)),
             None => PathData::single(SubPath::polyline(&pts, false)),
         };
         if roundness < 100.0 { path.transformed(squash) } else { path }
