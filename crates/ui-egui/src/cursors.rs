@@ -49,8 +49,6 @@ pub static CURSOR_ICONS: AppIcons = AppIcons::new(
 const TIP: Vec2 = Vec2::new(2.0, 2.0);
 /// The pipette's sampling tip, at the box's lower left.
 const PIPETTE_TIP: Vec2 = Vec2::new(2.0, 22.0);
-/// The middle of the box, where the Pencil's precise cross meets.
-const CENTRE: Vec2 = Vec2::new(12.0, 12.0);
 /// The middle of the Anchor Point caret's square.
 const CARET: Vec2 = Vec2::new(12.0, 6.0);
 /// The blade's point of the knife, at the box's upper right.
@@ -157,7 +155,7 @@ pub fn tool_cursor(c: Cursor) -> cb::Cursor {
         Cursor::PencilClose | Cursor::PaintbrushClose => marked(Crosshair, "cursor-mark-ring"),
         Cursor::PencilStraight => marked(Crosshair, "cursor-mark-line-level"),
         Cursor::PencilContinue => marked(Crosshair, "cursor-mark-line-rising"),
-        Cursor::PreciseCross => tool("cursor-precise-cross", CENTRE, None),
+        Cursor::PreciseCross => PaintedCursor::DiagonalCrosshair.into(),
         // Only the centre: the tool draws the tip's outline round it, at the zoom.
         Cursor::BlobBrush | Cursor::Eraser => PaintedCursor::circle(1.25).into(),
         Cursor::Knife => tool("dc-knife", BLADE_POINT, None),
