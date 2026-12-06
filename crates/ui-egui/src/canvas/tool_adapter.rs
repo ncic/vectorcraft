@@ -126,13 +126,21 @@ pub(crate) fn tool_enter(app: &mut VectorcraftApp, mods: Mods, view: ViewInfo) -
     let open = |app: &VectorcraftApp| app.dialogs().map_or(0, |d| d.with(|h| h.open_dialogs().len()));
     let before = open(app);
     let r = app.session.tool_key(EngineKey::Enter, mods, view);
+    // my-build (from PR #2891): did the tool act on Enter itself (a finished path, Crop Image's Apply, a transform
+    // dialog)? Then Enter opens nothing else.
+    let acted = !matches!(&r, Ok(reqs) if reqs.is_empty());
     apply_requests(app, r);
     let tool = app.session.tool_id().to_owned();
-    if open(app) == before && vectorcraft_tools::catalog::is_selection_tool(&tool) {
-        // Nothing selected: it fails and nothing opens (the menu item is disabled then too).
-        let _ = crate::toolbar::open_options(app, &tool);
+    // my-build (from PR #2891): plain Enter opens the active tool's options, as a double-click on its button does;
+    // the selection tools' Move dialog opens on any Enter, as before.
+    let plain = !(mods.shift || mods.alt || mods.cmd || mods.ctrl);
+    let mut shown = false;
+    if !acted && open(app) == before && (plain || vectorcraft_tools::catalog::is_selection_tool(&tool)) {
+        // Nothing selected, or nothing to open: it fails and nothing opens (the menu item is disabled then too).
+        shown = crate::toolbar::open_options(app, &tool).is_ok();
     }
-    let opened = open(app) > before;
+    // A panel or an action (the Hand's fit, the Zoom's 100%) opens no dialog, but the Enter is still theirs.
+    let opened = open(app) > before || shown;
     // The dialog uses the tool a held key chose.
     if opened {
         crate::shortcuts::note_tool_use(app);
